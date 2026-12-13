@@ -1,0 +1,41 @@
+# ── link-shortener · Wrangler configuration ──────────────────────────────────
+# Docs: https://developers.cloudflare.com/workers/wrangler/configuration/
+
+name = "link-shortener"
+main = "worker.js"
+compatibility_date = "2025-04-01"
+
+# ── KV namespace binding ─────────────────────────────────────────────────────
+# The Worker code expects a KV binding named LINKS.
+#
+# 1. Create a free namespace:
+#        npx wrangler kv namespace create LINKS
+# 2. Copy the "id" printed by that command into the line below.
+# 3. Run `npm run deploy`.
+#
+# Dashboard-only path (no local tools): create the namespace under
+# Storage & Databases → KV in the Cloudflare dashboard, then bind it as "LINKS"
+# under your Worker's Settings → Variables → KV Namespace Bindings.
+
+[[kv_namespaces]]
+binding = "LINKS"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+# Optional separate namespace for preview deployments (`wrangler versions upload`).
+# Local dev with `npm run dev` simulates KV in-memory and does not need it.
+# preview_id = "REPLACE_WITH_YOUR_PREVIEW_NAMESPACE_ID"
+
+# ── Admin protection (strongly recommended) ──────────────────────────────────
+# Set ADMIN_TOKEN as a *secret*, never a plain var in this file:
+#        npx wrangler secret put ADMIN_TOKEN
+# For local dev, create a .dev.vars file containing: ADMIN_TOKEN=dev-token-change-me
+#
+# If ADMIN_TOKEN is not set, the admin API is open to anyone and the dashboard
+# shows a warning banner.
+
+# ── Optional CORS ────────────────────────────────────────────────────────────
+# The built-in dashboard is served by the worker itself and needs no CORS.
+# Uncomment only if you want other websites to call /api/* from the browser.
+# Use "*" to allow any origin, or a comma-separated list of exact origins.
+#
+# [vars]
+# CORS_ORIGINS = "https://example.com"

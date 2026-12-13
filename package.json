@@ -1,0 +1,36 @@
+{
+  "name": "link-shortener",
+  "version": "1.0.0",
+  "description": "Free, self-hosted link shortener on Cloudflare Workers + KV. A Bitly alternative you actually own.",
+  "author": "ViraBuilds",
+  "license": "MIT",
+  "type": "module",
+  "main": "worker.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ViraBuilds/link-shortener.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ViraBuilds/link-shortener/issues"
+  },
+  "homepage": "https://virabuilds.github.io/link-shortener/",
+  "keywords": [
+    "link-shortener",
+    "url-shortener",
+    "cloudflare-workers",
+    "cloudflare-kv",
+    "bitly-alternative",
+    "self-hosted"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "node --check worker.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
