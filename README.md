@@ -2,7 +2,7 @@
 
 > A free, self-hosted link shortener on Cloudflare Workers + KV — a Bitly alternative you actually own.
 
-![Link Shortener demo](https://api.microlink.io/?url=https%3A%2F%2Fvirabuilds.github.io%2Flink-shortener%2F&screenshot=true&meta=false&embed=screenshot.url)
+![Link Shortener demo](https://api.microlink.io/?url=https%3A%2F%2Fvirabuilds.github.io%2Flink-shortener%2F&screenshot=true&meta=false&embed=screenshot.url&viewport.width=1280&viewport.height=800)
 
 **Live demo:** https://virabuilds.github.io/link-shortener/ — a fully in-browser demo of the dashboard (clearly labelled demo mode; demo links do not redirect and nothing is stored server-side).
 

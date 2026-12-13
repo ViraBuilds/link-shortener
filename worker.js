@@ -944,7 +944,6 @@ try {
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <div id="modal-root"></div>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
 (function () {
   'use strict';
@@ -1226,6 +1225,441 @@ try {
     if (focusTarget) { focusTarget.focus(); }
   }
 
+        /*__QR_LIB_START__*/
+  /* ── Self-contained QR code generator ────────────────────────────────────
+     Byte mode, versions 1-10, ECC level M (falls back to L for long URLs).
+     No external scripts and no CDN: the dashboard works fully offline.
+     Algorithm follows ISO/IEC 18004, with reference to Project Nayuki's
+     MIT-licensed QR Code generator library and Kazuhiko Arase's MIT-licensed
+     qrcode-generator. "QR Code" is a registered trademark of
+     DENSO WAVE INCORPORATED. */
+  var QRDraw = (function () {
+    'use strict';
+
+    var VERSION_MAX = 10;
+    var ECL = { L: 0, M: 1 };
+
+    /* ECC codewords per block, rows L and M, versions 1..10. */
+    var ECC_PER_BLOCK = [
+      [7, 10, 15, 20, 26, 18, 20, 24, 30, 18],
+      [10, 16, 26, 18, 24, 16, 18, 22, 22, 26]
+    ];
+    /* Number of Reed-Solomon blocks, rows L and M, versions 1..10. */
+    var NUM_BLOCKS = [
+      [1, 1, 1, 1, 1, 2, 2, 2, 2, 4],
+      [1, 1, 1, 2, 2, 4, 4, 4, 5, 5]
+    ];
+    /* Alignment pattern centres (ascending, incl. 6), versions 2..10. */
+    var ALIGN_POS = [
+      [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+      [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]
+    ];
+
+    /* ── Reed-Solomon over GF(256), primitive polynomial 0x11D ───────────── */
+    var EXP = new Array(256);
+    var LOG = new Array(256);
+    (function () {
+      var x = 1;
+      for (var i = 0; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) { x ^= 0x11D; }
+      }
+    }());
+
+    function gmul(a, b) {
+      return (a === 0 || b === 0) ? 0 : EXP[(LOG[a] + LOG[b]) % 255];
+    }
+
+    /* Generator-polynomial coefficients for a given number of ECC symbols. */
+    function rsGenPoly(degree) {
+      var g = [1];
+      for (var i = 0; i < degree; i++) {
+        var next = [];
+        for (var z = 0; z <= g.length; z++) { next.push(0); }
+        for (var j = 0; j < g.length; j++) {
+          next[j] ^= g[j];                        /* multiply by x        */
+          next[j + 1] ^= gmul(g[j], EXP[i]);      /* multiply by a^i      */
+        }
+        g = next;
+      }
+      return g;
+    }
+
+    /* RS remainder (the ECC codewords) for one block of data bytes. */
+    function rsRemainder(data, degree) {
+      var gen = rsGenPoly(degree);
+      var res = [];
+      for (var i = 0; i < degree; i++) { res.push(0); }
+      for (var d = 0; d < data.length; d++) {
+        var factor = data[d] ^ res.shift();
+        res.push(0);
+        for (var j = 0; j < degree; j++) { res[j] ^= gmul(gen[j + 1], factor); }
+      }
+      return res;
+    }
+
+    /* ── Version capacities (computed from structure, no giant tables) ───── */
+    function numRawDataModules(ver) {
+      var result = (16 * ver + 128) * ver + 64;
+      if (ver >= 2) {
+        var numAlign = Math.floor(ver / 7) + 2;
+        result -= (25 * numAlign - 10) * numAlign - 55;
+        if (ver >= 7) { result -= 36; }
+      }
+      return result;
+    }
+
+    function numDataCodewords(ver, ecl) {
+      return Math.floor(numRawDataModules(ver) / 8) -
+        ECC_PER_BLOCK[ecl][ver - 1] * NUM_BLOCKS[ecl][ver - 1];
+    }
+
+    function utf8Bytes(str) {
+      var escaped = encodeURIComponent(str).replace(/%[0-9A-Fa-f]{2}/g, function (h) {
+        return String.fromCharCode(parseInt(h.substring(1), 16));
+      });
+      var out = [];
+      for (var i = 0; i < escaped.length; i++) { out.push(escaped.charCodeAt(i) & 0xFF); }
+      return out;
+    }
+
+    function bit(val, pos) {
+      return ((val >>> pos) & 1) !== 0;
+    }
+
+    /* ── Encode: text → module matrix (or null when too large) ───────────── */
+    function encode(text) {
+      if (typeof text !== 'string') { text = String(text == null ? '' : text); }
+      var bytes = utf8Bytes(text);
+      var levels = [ECL.M, ECL.L];
+      var chosen = null;
+      for (var li = 0; li < levels.length && !chosen; li++) {
+        for (var v = 1; v <= VERSION_MAX; v++) {
+          var overhead = 4 + (v <= 9 ? 8 : 16); /* mode indicator + count */
+          if (overhead + bytes.length * 8 <= numDataCodewords(v, levels[li]) * 8) {
+            chosen = { version: v, ecl: levels[li] };
+            break;
+          }
+        }
+      }
+      if (!chosen) { return null; }
+
+      /* Data bit stream: mode, count, payload, terminator, pads. */
+      var bits = [];
+      function appendBits(val, len) {
+        for (var i = len - 1; i >= 0; i--) { bits.push(bit(val, i) ? 1 : 0); }
+      }
+      appendBits(0x4, 4); /* byte mode */
+      appendBits(bytes.length, chosen.version <= 9 ? 8 : 16);
+      for (var b = 0; b < bytes.length; b++) { appendBits(bytes[b], 8); }
+      var dataCw = numDataCodewords(chosen.version, chosen.ecl);
+      appendBits(0, Math.min(4, dataCw * 8 - bits.length)); /* terminator */
+      while (bits.length % 8 !== 0) { bits.push(0); }
+      var padByte = 0xEC;
+      while (bits.length < dataCw * 8) {
+        appendBits(padByte, 8);
+        padByte = padByte === 0xEC ? 0x11 : 0xEC;
+      }
+
+      /* Split into blocks, add RS error correction, interleave. */
+      var numBlocks = NUM_BLOCKS[chosen.ecl][chosen.version - 1];
+      var eccLen = ECC_PER_BLOCK[chosen.ecl][chosen.version - 1];
+      var rawCw = Math.floor(numRawDataModules(chosen.version) / 8);
+      var shortBlocks = numBlocks - (rawCw % numBlocks);
+      var blockLen = Math.floor(rawCw / numBlocks);
+      var pos = 0;
+      var blocks = [];
+      for (var bi = 0; bi < numBlocks; bi++) {
+        var dataLen = blockLen - eccLen + (bi < shortBlocks ? 0 : 1);
+        var data = [];
+        for (var d2 = 0; d2 < dataLen; d2++) {
+          var val = 0;
+          for (var k = 0; k < 8; k++) { val = (val << 1) | bits[pos++]; }
+          data.push(val);
+        }
+        blocks.push({ data: data, ecc: rsRemainder(data, eccLen) });
+      }
+      var codewords = [];
+      var maxData = blockLen - eccLen + 1;
+      for (var i2 = 0; i2 < maxData; i2++) {
+        for (var b2 = 0; b2 < numBlocks; b2++) {
+          if (i2 < blocks[b2].data.length) { codewords.push(blocks[b2].data[i2]); }
+        }
+      }
+      for (var e3 = 0; e3 < eccLen; e3++) { /* ECC is interleaved column-wise too */
+        for (var b4 = 0; b4 < numBlocks; b4++) { codewords.push(blocks[b4].ecc[e3]); }
+      }
+
+      /* ── Module matrix ─────────────────────────────────────────────────── */
+      var size = chosen.version * 4 + 17;
+      var modules = [];
+      var isFunc = [];
+      for (var r = 0; r < size; r++) { modules.push([]); isFunc.push([]); }
+      function setFn(x, y, dark) { modules[y][x] = dark; isFunc[y][x] = true; }
+
+      var i3;
+      for (i3 = 0; i3 < size; i3++) { /* timing patterns */
+        setFn(6, i3, i3 % 2 === 0);
+        setFn(i3, 6, i3 % 2 === 0);
+      }
+      function drawFinder(cx, cy) {
+        for (var dy = -4; dy <= 4; dy++) {
+          for (var dx = -4; dx <= 4; dx++) {
+            var dist = Math.max(Math.abs(dx), Math.abs(dy));
+            var x = cx + dx;
+            var y = cy + dy;
+            if (x >= 0 && x < size && y >= 0 && y < size) {
+              setFn(x, y, dist !== 2 && dist !== 4);
+            }
+          }
+        }
+      }
+      drawFinder(3, 3);
+      drawFinder(size - 4, 3);
+      drawFinder(3, size - 4);
+      function drawAlign(cx, cy) {
+        for (var dy = -2; dy <= 2; dy++) {
+          for (var dx = -2; dx <= 2; dx++) {
+            setFn(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+          }
+        }
+      }
+      if (chosen.version >= 2) {
+        var centers = ALIGN_POS[chosen.version - 2];
+        var last = centers.length - 1;
+        for (var ai = 0; ai <= last; ai++) {
+          for (var aj = 0; aj <= last; aj++) {
+            if (!((ai === 0 && aj === 0) || (ai === 0 && aj === last) || (ai === last && aj === 0))) {
+              drawAlign(centers[ai], centers[aj]);
+            }
+          }
+        }
+      }
+
+      /* Format information (BCH(15,5)); format bits: L=01, M=00. */
+      function drawFormatBits(mask) {
+        var data = ((chosen.ecl === ECL.L ? 1 : 0) << 3) | mask;
+        var rem = data;
+        for (var i = 0; i < 10; i++) { rem = (rem << 1) ^ ((rem >>> 9) * 0x537); }
+        var bits15 = ((data << 10) | rem) ^ 0x5412;
+        var i4;
+        for (i4 = 0; i4 <= 5; i4++) { setFn(8, i4, bit(bits15, i4)); }
+        setFn(8, 7, bit(bits15, 6));
+        setFn(8, 8, bit(bits15, 7));
+        setFn(7, 8, bit(bits15, 8));
+        for (i4 = 9; i4 < 15; i4++) { setFn(14 - i4, 8, bit(bits15, i4)); }
+        for (i4 = 0; i4 < 8; i4++) { setFn(size - 1 - i4, 8, bit(bits15, i4)); }
+        for (i4 = 8; i4 < 15; i4++) { setFn(8, size - 15 + i4, bit(bits15, i4)); }
+        setFn(8, size - 8, true); /* the always-dark module */
+      }
+      drawFormatBits(0); /* reserve format cells before data placement */
+
+      /* Version information (versions 7+). */
+      if (chosen.version >= 7) {
+        var remV = chosen.version;
+        for (var vi = 0; vi < 12; vi++) { remV = (remV << 1) ^ ((remV >>> 11) * 0x1F25); }
+        var bits18 = (chosen.version << 12) | remV;
+        for (var vi2 = 0; vi2 < 18; vi2++) {
+          var vb = bit(bits18, vi2);
+          var a = size - 11 + vi2 % 3;
+          var bc = Math.floor(vi2 / 3);
+          setFn(a, bc, vb);
+          setFn(bc, a, vb);
+        }
+      }
+
+      /* Codeword bits into non-function modules (zigzag, bottom-right up). */
+      var totalBits = codewords.length * 8;
+      var bitIdx = 0;
+      for (var right = size - 1; right >= 1; right -= 2) {
+        if (right === 6) { right = 5; }
+        for (var vert = 0; vert < size; vert++) {
+          for (var jj = 0; jj < 2; jj++) {
+            var x = right - jj;
+            var upward = ((right + 1) & 2) === 0;
+            var y = upward ? size - 1 - vert : vert;
+            if (!isFunc[y][x]) {
+              modules[y][x] = bitIdx < totalBits
+                ? bit(codewords[bitIdx >>> 3], 7 - (bitIdx & 7))
+                : false; /* remainder bits stay light */
+              if (bitIdx < totalBits) { bitIdx += 1; }
+            }
+          }
+        }
+      }
+
+      /* ── Mask selection: try all 8, keep the lowest penalty ────────────── */
+      function applyMask(mask) {
+        for (var y = 0; y < size; y++) {
+          for (var x = 0; x < size; x++) {
+            if (!isFunc[y][x]) {
+              var dark;
+              if (mask === 0) { dark = (x + y) % 2 === 0; }
+              else if (mask === 1) { dark = y % 2 === 0; }
+              else if (mask === 2) { dark = x % 3 === 0; }
+              else if (mask === 3) { dark = (x + y) % 3 === 0; }
+              else if (mask === 4) { dark = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; }
+              else if (mask === 5) { dark = (x * y) % 2 + (x * y) % 3 === 0; }
+              else if (mask === 6) { dark = ((x * y) % 2 + (x * y) % 3) % 2 === 0; }
+              else { dark = ((x + y) % 2 + (x * y) % 3) % 2 === 0; }
+              modules[y][x] = modules[y][x] !== dark;
+            }
+          }
+        }
+      }
+
+      /* Spec rule N3: finder-like 1:1:3:1:1 patterns with light margins. */
+      function n3Line(getCell) {
+        var score = 0;
+        var runColor = false;
+        var runLen = 0;
+        var history = [0, 0, 0, 0, 0, 0, 0];
+        function addHistory(len) {
+          if (history[0] === 0) { len += size; }
+          history.pop();
+          history.unshift(len);
+        }
+        function countPatterns() {
+          var n = history[1];
+          var core = n > 0 && history[2] === n && history[3] === n * 3 &&
+            history[4] === n && history[5] === n;
+          return (core && history[0] >= n * 4 && history[6] >= n ? 1 : 0) +
+            (core && history[6] >= n * 4 && history[0] >= n ? 1 : 0);
+        }
+        for (var idx = 0; idx < size; idx++) {
+          var cell = getCell(idx);
+          if (cell === runColor) {
+            runLen += 1;
+          } else {
+            addHistory(runLen);
+            if (!runColor) { score += countPatterns() * 40; }
+            runColor = cell;
+            runLen = 1;
+          }
+        }
+        if (runColor) { addHistory(runLen); runLen = 0; }
+        runLen += size;
+        addHistory(runLen);
+        score += countPatterns() * 40;
+        return score;
+      }
+
+      function penaltyScore() {
+        var result = 0;
+        var x, y;
+        for (y = 0; y < size; y++) { /* N1: long same-color runs per row */
+          var rc = modules[y][0];
+          var rl = 1;
+          for (x = 1; x < size; x++) {
+            if (modules[y][x] === rc) {
+              rl += 1;
+              if (rl === 5) { result += 3; } else if (rl > 5) { result += 1; }
+            } else { rc = modules[y][x]; rl = 1; }
+          }
+        }
+        for (x = 0; x < size; x++) { /* N1: long same-color runs per column */
+          var cc = modules[0][x];
+          var cl = 1;
+          for (y = 1; y < size; y++) {
+            if (modules[y][x] === cc) {
+              cl += 1;
+              if (cl === 5) { result += 3; } else if (cl > 5) { result += 1; }
+            } else { cc = modules[y][x]; cl = 1; }
+          }
+        }
+        for (y = 0; y < size; y++) { /* N3 per row */
+          result += n3Line(function (idx) { return modules[y][idx]; });
+        }
+        for (x = 0; x < size; x++) { /* N3 per column */
+          result += n3Line(function (idx) { return modules[idx][x]; });
+        }
+        for (y = 0; y < size - 1; y++) { /* N2: 2x2 same-color blocks */
+          for (x = 0; x < size - 1; x++) {
+            var c = modules[y][x];
+            if (c === modules[y][x + 1] && c === modules[y + 1][x] && c === modules[y + 1][x + 1]) {
+              result += 3;
+            }
+          }
+        }
+        var dark = 0; /* N4: balance of dark/light */
+        for (y = 0; y < size; y++) {
+          for (x = 0; x < size; x++) { if (modules[y][x]) { dark += 1; } }
+        }
+        var total = size * size;
+        var k = Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1;
+        result += k * 10;
+        return result;
+      }
+
+      function snapshot() {
+        var copy = [];
+        for (var y = 0; y < size; y++) { copy.push(modules[y].slice()); }
+        return copy;
+      }
+
+      var bestMask = 0;
+      var bestPenalty = Infinity;
+      var bestMatrix = null;
+      for (var m = 0; m < 8; m++) {
+        applyMask(m);
+        drawFormatBits(m);
+        var p = penaltyScore();
+        if (p < bestPenalty) {
+          bestPenalty = p;
+          bestMask = m;
+          bestMatrix = snapshot();
+        }
+        applyMask(m); /* XOR twice restores the unmasked data */
+      }
+
+      return { size: size, modules: bestMatrix, version: chosen.version, mask: bestMask };
+    }
+
+    /* ── Render a matrix onto a <canvas> (white background, black modules) ── */
+    function drawCanvas(canvas, text, opts) {
+      if (!canvas || typeof canvas.getContext !== 'function') { return false; }
+      var qr = encode(text);
+      if (!qr) { return false; }
+      var settings = opts || {};
+      var scale = settings.scale || 8;
+      var quiet = settings.quiet === undefined ? 4 : settings.quiet;
+      var count = qr.size + quiet * 2;
+      canvas.width = count * scale;
+      canvas.height = count * scale;
+      var ctx = canvas.getContext('2d');
+      if (!ctx) { return false; }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#000000';
+      for (var y = 0; y < qr.size; y++) {
+        for (var x = 0; x < qr.size; x++) {
+          if (qr.modules[y][x]) {
+            ctx.fillRect((quiet + x) * scale, (quiet + y) * scale, scale, scale);
+          }
+        }
+      }
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', 'QR code encoding ' + text);
+      return true;
+    }
+
+    return {
+      encode: encode,
+      drawCanvas: drawCanvas,
+      _internal: {
+        numRawDataModules: numRawDataModules,
+        numDataCodewords: numDataCodewords,
+        ECC_PER_BLOCK: ECC_PER_BLOCK,
+        NUM_BLOCKS: NUM_BLOCKS,
+        ALIGN_POS: ALIGN_POS,
+        utf8Bytes: utf8Bytes
+      }
+    };
+  }());
+  /*__QR_LIB_END__*/
+
   function openQrModal(link) {
     var url = shortUrlFor(link.slug);
     openModal('QR code for /' + link.slug, 'QR code for ' + link.slug, function (body) {
@@ -1235,12 +1669,8 @@ try {
       var caption = el('p', 'hint', url);
       wrap.appendChild(caption);
       body.appendChild(wrap);
-      if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
-        window.QRCode.toCanvas(canvas, url, { width: 224, margin: 2 }, function (err) {
-          if (err) { wrap.textContent = 'QR generation failed. Short URL: ' + url; }
-        });
-      } else {
-        wrap.textContent = 'The QR library could not load (offline?). Short URL: ' + url;
+      if (!QRDraw.drawCanvas(canvas, url)) {
+        wrap.textContent = 'This URL is too long to encode as a QR code. Short URL: ' + url;
       }
       body.appendChild(el('p', 'hint', 'Right-click the code and choose "Save image as" to download it.'));
     });
